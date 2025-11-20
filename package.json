@@ -5,7 +5,7 @@
   "author": "Frank Cheung <frank.cheung.work@outlook.com>",
   "repository": {
     "type": "git",
-    "url": "https://github.com/FrankCheungDev/turtle-geometry.git"
+    "url": "git@github.com:FrankCheungDev/turtle-geometry.git"
   },
   "license": "ISC"
 }
