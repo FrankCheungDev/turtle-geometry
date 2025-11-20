@@ -1,0 +1,11 @@
+{
+  "name": "turtle-geometry",
+  "version": "1.0.0",
+  "main": "index.js",
+  "author": "Frank Cheung <frank.cheung.work@outlook.com>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/FrankCheungDev/turtle-geometry.git"
+  },
+  "license": "ISC"
+}
