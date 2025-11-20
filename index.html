@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>JS-DOS Turtle System v2.2</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=VT323&display=swap');
+
+    body,
+    html {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background-color: #111;
+      overflow: hidden;
+      font-family: 'VT323', monospace;
+      color: #33ff33;
+    }
+
+    /* --- 容器 --- */
+    #monitor {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      background-color: #000;
+      box-shadow: inset 0 0 100px rgba(0, 0, 0, 0.9);
+      overflow: hidden;
+    }
+
+    /* --- 画布层级系统 --- */
+    canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* 层级 1: 绘图层 (轨迹) */
+    #drawing-canvas {
+      z-index: 1;
+      display: block;
+    }
+
+    /* 层级 2: 覆盖层 (海龟图标) - 每次重绘 */
+    #overlay-canvas {
+      z-index: 2;
+      display: block;
+      pointer-events: none;
+    }
+
+    /* 层级 3: 文本 UI 层 */
+    #screen {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      padding: 20px;
+      box-sizing: border-box;
+      overflow-y: auto;
+      text-shadow: 0 0 2px #33ff33;
+      z-index: 3;
+      /* 最高交互层 */
+      background: transparent;
+    }
+
+    /* --- CRT 特效 (最顶层) --- */
+    #monitor::before {
+      content: " ";
+      display: block;
+      position: absolute;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      right: 0;
+      background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.25) 50%), linear-gradient(90deg, rgba(255, 0, 0, 0.06), rgba(0, 255, 0, 0.02), rgba(0, 0, 255, 0.06));
+      z-index: 10;
+      background-size: 100% 2px, 3px 100%;
+      pointer-events: none;
+    }
+
+    /* --- 字体与光标 --- */
+    .line {
+      font-size: 20px;
+      line-height: 1.2;
+      white-space: pre-wrap;
+      margin: 0;
+    }
+
+    .input-line {
+      display: flex;
+      align-items: center;
+      margin-top: 5px;
+    }
+
+    .prompt {
+      margin-right: 10px;
+    }
+
+    #cmd-input {
+      position: absolute;
+      opacity: 0;
+      top: 0;
+      left: 0;
+    }
+
+    .cursor {
+      display: inline-block;
+      width: 10px;
+      height: 20px;
+      background-color: #33ff33;
+      animation: blink 1s step-end infinite;
+      vertical-align: text-bottom;
+    }
+
+    @keyframes blink {
+
+      0%,
+      100% {
+        opacity: 1;
+      }
+
+      50% {
+        opacity: 0;
+      }
+    }
+
+    .highlight {
+      color: #fff;
+      text-shadow: 0 0 4px #fff;
+    }
+
+    .error {
+      color: #ff3333;
+      text-shadow: 0 0 4px #ff3333;
+    }
+
+    .system {
+      color: #aaa;
+    }
+
+    .batch-line {
+      color: #ffff33;
+    }
+
+    /* 批处理模式输入行颜色 (黄色) */
+
+    /* 滚动条 */
+    ::-webkit-scrollbar {
+      width: 10px;
+    }
+
+    ::-webkit-scrollbar-track {
+      background: #000;
+    }
+
+    ::-webkit-scrollbar-thumb {
+      background: #33ff33;
+      border: 1px solid #000;
+    }
+  </style>
+</head>
+
+<body>
+
+  <div id="monitor" onclick="focusInput()">
+    <!-- 双层 Canvas 结构 -->
+    <canvas id="drawing-canvas"></canvas>
+    <canvas id="overlay-canvas"></canvas>
+
+    <div id="screen">
+      <div id="output"></div>
+      <div class="input-line">
+        <span id="prompt-span" class="prompt">C:\&gt;</span>
+        <span id="current-input"></span><span class="cursor"></span>
+      </div>
+    </div>
+    <input type="text" id="cmd-input" autocomplete="off" spellcheck="false">
+  </div>
+
+  <script>
+    // --- 系统状态 ---
+    const state = {
+      commandHistory: [],
+      historyIndex: -1,
+      mode: 'DOS',
+      isExecuting: false, // 执行锁
+      execSpeed: 15,      // 动画延迟(ms)
+
+      // 批处理模式状态
+      isBatchMode: false,
+      batchBuffer: [], // 存储批处理指令
+
+      fileSystem: {
+        // 基础形状
+        'SQUARE.LGO': 'REPEAT 4 [ FD 150 RT 90 ]',
+        'BOX.LGO': 'REPEAT 4 [ FD 100 RT 90 ]',
+        'TRIANGLE.LGO': 'REPEAT 3 [ FD 150 RT 120 ]',
+        'STAR.LGO': 'REPEAT 5 [ FD 200 RT 144 ]',
+
+        // 复杂图案
+        'FLOWER.LGO': 'REPEAT 36 [ RT 10 REPEAT 4 [ FD 50 RT 90 ] ]',
+        'MANDALA.LGO': 'REPEAT 36 [ REPEAT 4 [ FD 100 RT 90 ] RT 10 ]',
+        'SPIRAL.LGO': 'REPEAT 100 [ FD 10 RT 10 FD 5 ]',
+        'TREE.LGO': 'REPEAT 5 [ FD 100 BK 100 RT 72 ]',
+
+        // 新增样例
+        'SNOW.LGO': 'REPEAT 8 [ FD 80 REPEAT 6 [ FD 20 BK 20 RT 60 ] BK 80 RT 45 ]',
+        'SUN.LGO': 'REPEAT 36 [ FD 150 BK 150 RT 10 ]',
+        'BURST.LGO': 'REPEAT 100 [ FD 100 RT 155 ]',
+        'HEXSP.LGO': 'REPEAT 60 [ FD 100 RT 61 ]' // Hexagonal spiral
+      }
+    };
+
+    // --- DOM 引用 ---
+    const screenEl = document.getElementById('screen');
+    const outputEl = document.getElementById('output');
+    const inputEl = document.getElementById('cmd-input');
+    const promptEl = document.getElementById('prompt-span');
+    const currentInputSpan = document.getElementById('current-input');
+
+    // Canvas 引用
+    const drawingCanvas = document.getElementById('drawing-canvas');
+    const drawingCtx = drawingCanvas.getContext('2d');
+
+    const overlayCanvas = document.getElementById('overlay-canvas');
+    const overlayCtx = overlayCanvas.getContext('2d');
+
+    // --- Turtle 状态 ---
+    const turtle = {
+      x: 0, y: 0,
+      angle: -90,
+      penDown: true,
+      color: '#33ff33',
+      visible: true
+    };
+
+    // --- 初始化 ---
+    function init() {
+      resizeCanvas();
+      window.addEventListener('resize', resizeCanvas);
+      focusInput();
+
+      printLine("BIOS Date 11/20/2025 09:00:00 Ver 2.2", "system");
+      printLine("Memory Test: 640K OK", "system");
+      printLine(" ", false);
+      printLine("JS-DOS Turtle System [Version 2.2]", false);
+      printLine("Updates: Added more demo scripts", "system");
+      printLine(" ", false);
+      printLine("输入 'HELP' 查看命令列表。", "highlight");
+      printLine("输入 'BATCH' 进入多行输入模式。", "highlight");
+      printLine(" ", false);
+      printLine(">>> 试试运行以下样例:", "highlight");
+      printLine("    RUN FLOWER   (经典花朵)", "system");
+      printLine("    RUN SNOW     (雪花图案)", "system");
+      printLine("    RUN BURST    (爆炸几何)", "system");
+      printLine("    RUN MANDALA  (曼陀罗圆)", "system");
+
+      resetTurtle();
+      drawTurtleIcon();
+    }
+
+    function resizeCanvas() {
+      const tempImg = drawingCanvas.toDataURL();
+      [drawingCanvas, overlayCanvas].forEach(c => {
+        c.width = window.innerWidth;
+        c.height = window.innerHeight;
+      });
+      const img = new Image();
+      img.onload = () => drawingCtx.drawImage(img, 0, 0);
+      img.src = tempImg;
+
+      if (turtle.x === 0 && turtle.y === 0) resetTurtle();
+      else drawTurtleIcon();
+    }
+
+    function resetTurtle() {
+      turtle.x = drawingCanvas.width / 2;
+      turtle.y = drawingCanvas.height / 2;
+      turtle.angle = -90;
+      turtle.color = '#33ff33';
+      turtle.penDown = true;
+      turtle.visible = true;
+    }
+
+    function focusInput() {
+      if (!state.isExecuting) inputEl.focus();
+    }
+
+    // --- 输入处理 ---
+    inputEl.addEventListener('input', () => {
+      currentInputSpan.textContent = inputEl.value;
+    });
+
+    inputEl.addEventListener('keydown', async (e) => {
+      if (state.isExecuting) {
+        e.preventDefault();
+        return;
+      }
+
+      if (e.key === 'Enter') {
+        const rawCmd = inputEl.value;
+        const cmd = rawCmd.trim();
+
+        // 在屏幕上显示用户输入
+        printLine(promptEl.textContent + " " + rawCmd, state.isBatchMode ? 'batch-line' : '');
+
+        if (cmd) {
+          // 历史记录仅在非批处理或命令执行时保存（简化逻辑）
+          if (!state.isBatchMode || ['RUN', 'GO', 'END', 'EXIT'].includes(cmd.toUpperCase())) {
+            state.commandHistory.push(rawCmd);
+            state.historyIndex = state.commandHistory.length;
+          }
+
+          inputEl.value = '';
+          currentInputSpan.textContent = '';
+
+          // 核心逻辑：区分批处理模式和普通模式
+          await executeOrBufferCommand(cmd);
+        } else {
+          inputEl.value = '';
+          currentInputSpan.textContent = '';
+        }
+
+        screenEl.scrollTop = screenEl.scrollHeight;
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (state.historyIndex > 0) {
+          state.historyIndex--;
+          inputEl.value = state.commandHistory[state.historyIndex];
+          currentInputSpan.textContent = inputEl.value;
+        }
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (state.historyIndex < state.commandHistory.length - 1) {
+          state.historyIndex++;
+          inputEl.value = state.commandHistory[state.historyIndex];
+          currentInputSpan.textContent = inputEl.value;
+        } else {
+          state.historyIndex = state.commandHistory.length;
+          inputEl.value = '';
+          currentInputSpan.textContent = '';
+        }
+      }
+    });
+
+    function printLine(text, className = '') {
+      const div = document.createElement('div');
+      div.className = 'line ' + className;
+      div.textContent = text;
+      outputEl.appendChild(div);
+      screenEl.scrollTop = screenEl.scrollHeight;
+    }
+
+    // --- 命令路由逻辑 ---
+    async function executeOrBufferCommand(rawCmd) {
+      const parts = rawCmd.trim().split(/\s+/);
+      const cmdUpper = parts[0].toUpperCase();
+
+      // 1. 如果正在批处理模式中
+      if (state.isBatchMode) {
+        if (cmdUpper === 'RUN' || cmdUpper === 'GO') {
+          // 结束录入并执行
+          printLine("Executing batch...", "system");
+          const fullScript = state.batchBuffer.join(' ');
+          exitBatchMode();
+          await executeCommand(fullScript); // 执行组合后的脚本
+        } else if (cmdUpper === 'EXIT' || cmdUpper === 'QUIT') {
+          // 取消录入
+          printLine("Batch mode cancelled.", "error");
+          exitBatchMode();
+        } else {
+          // 存入缓冲区
+          state.batchBuffer.push(rawCmd);
+          // 更新提示符行号
+          promptEl.textContent = `[${state.batchBuffer.length + 1}]>`;
+        }
+        return;
+      }
+
+      // 2. 普通模式：检查是否进入批处理
+      if (cmdUpper === 'BATCH') {
+        enterBatchMode();
+        return;
+      }
+
+      // 3. 普通执行
+      await executeCommand(rawCmd);
+    }
+
+    function enterBatchMode() {
+      state.isBatchMode = true;
+      state.batchBuffer = [];
+      // 切换到 Turtle 模式如果还没在的话
+      if (state.mode !== 'TURTLE') {
+        state.mode = 'TURTLE';
+        printLine("Switched to Turtle Mode for Batch Input.", "system");
+      }
+      printLine("Batch Mode Started. Type commands line by line.", "highlight");
+      printLine("Type 'RUN' or 'GO' to execute. Type 'EXIT' to cancel.", "highlight");
+      promptEl.textContent = '[1]>';
+    }
+
+    function exitBatchMode() {
+      state.isBatchMode = false;
+      state.batchBuffer = [];
+      promptEl.textContent = 'TURTLE>';
+    }
+
+    // --- 命令执行核心 ---
+    async function executeCommand(rawCmd) {
+      state.isExecuting = true;
+      inputEl.disabled = true;
+
+      try {
+        const parts = rawCmd.trim().split(/\s+/);
+        const cmdUpper = parts[0].toUpperCase();
+
+        if (cmdUpper === 'EXIT' && state.mode === 'TURTLE') {
+          state.mode = 'DOS';
+          promptEl.textContent = 'C:\\>';
+          printLine("Exiting Turtle mode...");
+        } else if (state.mode === 'DOS') {
+          await handleDosCommand(cmdUpper, parts.slice(1));
+        } else {
+          await processTurtleCommands(rawCmd);
+        }
+      } catch (e) {
+        printLine("Error: " + e.message, "error");
+      } finally {
+        state.isExecuting = false;
+        inputEl.disabled = false;
+        inputEl.focus();
+      }
+    }
+
+    async function handleDosCommand(cmd, args) {
+      switch (cmd) {
+        case 'HELP':
+          printLine("DOS: DIR, CLS, VER, RUN <FILE>");
+          printLine("Turtle: FD, BK, RT, LT, REPEAT, HOME, CS, SETCOLOR");
+          printLine("Modes: BATCH (enter multi-line script)");
+          printLine(" ");
+          printLine("Try these examples:", "highlight");
+          printLine("  RUN FLOWER, RUN SNOW, RUN BURST, RUN SUN, RUN MANDALA");
+          break;
+        case 'CLS':
+          outputEl.innerHTML = '';
+          drawingCtx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+          resetTurtle();
+          drawTurtleIcon();
+          break;
+        case 'DIR':
+          printLine(" Directory of C:\\");
+          let count = 0;
+          for (let f in state.fileSystem) {
+            printLine(` ${f.padEnd(12)} ${state.fileSystem[f].length} bytes`);
+            count++;
+          }
+          printLine(`        ${count} File(s)`);
+          break;
+        case 'TURTLE':
+          state.mode = 'TURTLE';
+          promptEl.textContent = 'TURTLE>';
+          printLine("Turtle Mode Ready.", "highlight");
+          break;
+        case 'RUN':
+          if (!args[0]) {
+            printLine("Usage: RUN <filename>", "error");
+          } else {
+            const fname = args[0].toUpperCase();
+            let script = state.fileSystem[fname] || state.fileSystem[fname + '.LGO'];
+            if (script) {
+              printLine(`Executing ${fname}...`);
+
+              // 切换到 Turtle 模式进行展示
+              state.mode = 'TURTLE';
+              promptEl.textContent = 'TURTLE>';
+
+              await processTurtleCommands(script);
+
+              // 修改点：执行完毕后自动退出 Turtle 模式返回 DOS
+              state.mode = 'DOS';
+              promptEl.textContent = 'C:\\>';
+              printLine("Execution complete.", "system");
+            } else {
+              printLine("File not found", "error");
+            }
+          }
+          break;
+        case 'BATCH':
+          enterBatchMode();
+          break;
+        default:
+          printLine("Bad command", "error");
+      }
+    }
+
+    // --- 异步 Turtle 解释器 (支持动画) ---
+
+    async function processTurtleCommands(inputStr) {
+      try {
+        const tokens = tokenize(inputStr);
+        await executeTokenStream(tokens);
+      } catch (e) {
+        printLine("Turtle Error: " + e.message, "error");
+      }
+    }
+
+    function tokenize(input) {
+      return input
+        .replace(/\[/g, ' [ ')
+        .replace(/\]/g, ' ] ')
+        .trim()
+        .split(/\s+/)
+        .filter(t => t.length > 0);
+    }
+
+    const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+    async function executeTokenStream(tokens) {
+      while (tokens.length > 0) {
+        const token = tokens.shift().toUpperCase();
+
+        const getNum = () => {
+          if (tokens.length === 0) throw new Error("Unexpected end");
+          const val = parseFloat(tokens.shift());
+          if (isNaN(val)) throw new Error("Expected number");
+          return val;
+        };
+        const getStr = () => {
+          if (tokens.length === 0) throw new Error("Unexpected end");
+          return tokens.shift();
+        }
+
+        let shouldDelay = false;
+
+        switch (token) {
+          case 'FD': case 'FORWARD':
+            moveTurtle(getNum());
+            shouldDelay = true;
+            break;
+          case 'BK': case 'BACK':
+            moveTurtle(-getNum());
+            shouldDelay = true;
+            break;
+          case 'RT': case 'RIGHT':
+            rotateTurtle(getNum());
+            shouldDelay = true;
+            break;
+          case 'LT': case 'LEFT':
+            rotateTurtle(-getNum());
+            shouldDelay = true;
+            break;
+          case 'PU': case 'PENUP': turtle.penDown = false; break;
+          case 'PD': case 'PENDOWN': turtle.penDown = true; break;
+          case 'CS': case 'CLS':
+            drawingCtx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+            resetTurtle();
+            drawTurtleIcon();
+            break;
+          case 'HOME':
+            turtle.x = drawingCanvas.width / 2;
+            turtle.y = drawingCanvas.height / 2;
+            turtle.angle = -90;
+            drawTurtleIcon();
+            shouldDelay = true;
+            break;
+          case 'SETCOLOR': turtle.color = getStr(); break;
+
+          case 'REPEAT':
+            const count = getNum();
+            if (tokens.length === 0 || tokens[0] !== '[') throw new Error("Missing '['");
+            tokens.shift();
+            let block = [], depth = 1;
+            while (tokens.length > 0) {
+              const t = tokens.shift();
+              if (t === '[') depth++;
+              if (t === ']') depth--;
+              if (depth === 0) break;
+              block.push(t);
+            }
+            for (let i = 0; i < count; i++) {
+              await executeTokenStream([...block]);
+            }
+            break;
+          case ']': break;
+        }
+
+        if (shouldDelay) {
+          drawTurtleIcon();
+          await delay(state.execSpeed);
+        }
+      }
+    }
+
+    // --- 绘图逻辑 ---
+
+    function moveTurtle(dist) {
+      const rad = turtle.angle * (Math.PI / 180);
+      const newX = turtle.x + Math.cos(rad) * dist;
+      const newY = turtle.y + Math.sin(rad) * dist;
+
+      if (turtle.penDown) {
+        drawingCtx.beginPath();
+        drawingCtx.moveTo(turtle.x, turtle.y);
+        drawingCtx.lineTo(newX, newY);
+        drawingCtx.strokeStyle = turtle.color;
+        drawingCtx.lineWidth = 2;
+        drawingCtx.lineCap = 'round';
+        drawingCtx.shadowBlur = 4;
+        drawingCtx.shadowColor = turtle.color;
+        drawingCtx.stroke();
+        drawingCtx.shadowBlur = 0;
+      }
+
+      turtle.x = newX;
+      turtle.y = newY;
+    }
+
+    function rotateTurtle(deg) {
+      turtle.angle += deg;
+    }
+
+    // --- 新版：绘制小乌龟图标 ---
+    function drawTurtleIcon() {
+      if (!turtle.visible) return;
+
+      // 1. 清空覆盖层
+      overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+
+      // 2. 坐标变换
+      overlayCtx.save();
+      overlayCtx.translate(turtle.x, turtle.y);
+      overlayCtx.rotate((turtle.angle + 90) * Math.PI / 180); // +90 因为画的时候头朝上(0度)，但系统里0度是右
+
+      overlayCtx.fillStyle = turtle.color;
+
+      // 绘制头
+      overlayCtx.beginPath();
+      overlayCtx.arc(0, -14, 5, 0, Math.PI * 2);
+      overlayCtx.fill();
+
+      // 绘制四肢 (椭圆)
+      overlayCtx.beginPath();
+      // 前左
+      overlayCtx.ellipse(-11, -6, 4, 6, Math.PI / 4, 0, Math.PI * 2);
+      // 前右
+      overlayCtx.ellipse(11, -6, 4, 6, -Math.PI / 4, 0, Math.PI * 2);
+      // 后左
+      overlayCtx.ellipse(-11, 8, 4, 6, Math.PI / 4, 0, Math.PI * 2);
+      // 后右
+      overlayCtx.ellipse(11, 8, 4, 6, -Math.PI / 4, 0, Math.PI * 2);
+      overlayCtx.fill();
+
+      // 绘制尾巴
+      overlayCtx.beginPath();
+      overlayCtx.moveTo(0, 13);
+      overlayCtx.lineTo(-3, 20);
+      overlayCtx.lineTo(3, 20);
+      overlayCtx.fill();
+
+      // 绘制龟壳 (主体)
+      overlayCtx.beginPath();
+      overlayCtx.arc(0, 1, 10, 0, Math.PI * 2);
+      overlayCtx.fill();
+
+      // 龟壳纹路 (用黑色在中间画个小圆，或者留白)
+      overlayCtx.fillStyle = '#000'; // 假设背景黑，所以用黑色画纹路
+      overlayCtx.beginPath();
+      overlayCtx.arc(0, 1, 5, 0, Math.PI * 2);
+      overlayCtx.fill();
+
+      overlayCtx.restore();
+    }
+
+    window.onload = init;
+
+  </script>
+</body>
+
+</html>
